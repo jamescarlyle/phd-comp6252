@@ -1,0 +1,7 @@
+generated_audio/
+Data/
+diagrams/
+.python-version
+.DS_Store
+pyproject.toml
+uv.lock
