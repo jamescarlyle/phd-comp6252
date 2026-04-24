@@ -73,7 +73,7 @@ def _():
     WEIGHT_DECAY = 1e-2
 
     SEED = 42
-    EPOCHS = 10
+    EPOCHS = 100
     TRAIN_RATIO = 0.7
     VALIDATION_RATIO = 0.2
     TEST_RATIO = 1 - TRAIN_RATIO - VALIDATION_RATIO
@@ -84,7 +84,7 @@ def _():
 
     # Allow frequencies to 8KHz
     SAMPLE_RATE = 16000
-    CHUNK_SIZE = 1000
+    CHUNK_SIZE = 1024
     MAX_AUDIO_LENGTH = 32768 
 
     # Configuration for cGAN
@@ -307,7 +307,7 @@ def _(nn):
 def _(nn, torch):
     # A long-short-term memory neural network.
     class RawAudioLSTM(nn.Module):
-        def __init__(self, hidden_size, num_classes):
+        def __init__(self, hidden_size, num_classes, chunk_size):
             super().__init__()
             # 1D-CNN Frontend
             self.frontend = nn.Sequential(
@@ -317,9 +317,12 @@ def _(nn, torch):
                 nn.Dropout(0.2)
             )
 
+            L_out = (chunk_size - 128) // 64 + 1
+            self.input_size = 64 * L_out
+        
             # New LSTM input_size is 896 (64 channels * 14 length)
             self.lstm = nn.LSTM(
-                input_size=896, 
+                input_size=self.input_size, 
                 hidden_size=hidden_size, 
                 num_layers=2,       
                 batch_first=True, 
@@ -329,31 +332,23 @@ def _(nn, torch):
             self.fc = nn.Linear(hidden_size * 2, num_classes)
 
         def forward(self, x):
-            # x shape: (batch, seq_len, chunk_size) -> (32, 24, 1000)
             batch_size, seq_len, chunk_size = x.size()
-
-            # Flatten Batch & Seq for the CNN: (Batch*Seq, Channels, Chunk)
-            # Shape: (768, 1, 1000)
+            # Flatten Batch & Seq for the CNN: (Batch*Seq, Channels, Chunk).
             x = x.view(batch_size * seq_len, 1, chunk_size)
 
-            # Extract Features
-            # Shape: (768, 64, 14)
+            # Extract Features.
             x = self.frontend(x)
 
-            # Flatten CNN output for LSTM input
-            # Shape: (768, 896)
+            # Flatten CNN output for LSTM input.
             x = x.view(batch_size * seq_len, -1)
 
             # Reshape back for LSTM: (Batch, Seq, Features).
-            # Shape: (32, 24, 896)
             x = x.view(batch_size, seq_len, -1)
 
             # LSTM and Classifier.
-            # _, (hn, _) = self.lstm(x)
             lstm_out, (hn, _) = self.lstm(x)
 
             # Concatenate the last forward state (second to last index) and the last backward state (last index).
-            # return self.fc(torch.cat((hn[-2,:,:], hn[-1,:,:]), dim=1))        
             return self.fc(torch.mean(lstm_out, dim=1))
 
     return (RawAudioLSTM,)
@@ -805,6 +800,7 @@ def _(mo):
 
 @app.cell
 def _(
+    CHUNK_SIZE,
     EPOCHS,
     LEARNING_RATE,
     RawAudioLSTM,
@@ -825,7 +821,7 @@ def _(
     _title = "LSTM-based network for music classification"
     _model_name = "NetLSTM"
     # input_size=CHUNK_SIZE, 
-    _model = RawAudioLSTM(hidden_size=128, num_classes=num_classes_audio).to(device)
+    _model = RawAudioLSTM(hidden_size=128, num_classes=num_classes_audio, chunk_size=CHUNK_SIZE).to(device)
     _optimizer = optim.Adam(_model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
     _run_metrics, _test_accuracy = run_experiment(_model, cross_entropy_criterion, EPOCHS, _optimizer, train_loader=train_audio_loader, validation_loader=validation_audio_loader, test_loader=test_audio_loader)
     plot_metrics(_model_name, _title, _run_metrics)
