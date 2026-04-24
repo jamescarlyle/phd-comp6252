@@ -1,7 +1,13 @@
 generated_audio/
 Data/
 diagrams/
+_markdown_main/
 .python-version
 .DS_Store
-pyproject.toml
 uv.lock
+main.aux
+main.luabridge.lua
+main.markdown.in
+main.out
+main.pdf
+main.synctex.gz

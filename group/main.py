@@ -1,6 +1,6 @@
 import marimo
 
-__generated_with = "0.23.2"
+__generated_with = "0.18.1"
 app = marimo.App(width="medium")
 
 
@@ -18,7 +18,6 @@ def _():
     from sklearn.metrics import confusion_matrix, classification_report
     import seaborn as sns
     import matplotlib.pyplot as plt
-
     return (
         DataLoader,
         Dataset,
@@ -84,7 +83,6 @@ def _(Dataset, F, nn, torch):
             x = torch.cat((x, env), dim=1)
             x = F.relu(self.fc1(x))
             return self.fc2(x)
-
     return BeeCNN, BeeHiveDataset
 
 
@@ -139,7 +137,6 @@ def _(F, nn, torch):
             x = self.dropout(x)
             x = F.relu(self.fc2(x))
             return self.fc3(x)
-
     return (BeeCNN_v2,)
 
 
@@ -158,20 +155,19 @@ def _(librosa, np, os):
                 delta2_mfcc = librosa.feature.delta(mfccs, order=2)            
                 mfcc_data[filename] = np.concatenate((mfccs, delta_mfcc, delta2_mfcc), axis=0)
         return mfcc_data
-
     return (extract_mfccs,)
 
 
 @app.cell
 def _(extract_mfccs):
-    mfcc_dict = extract_mfccs('./dlt-cw2-data/sound_files/sound_files')
+    mfcc_dict = extract_mfccs('./sound_files')
     mfcc_dict
     return (mfcc_dict,)
 
 
 @app.cell
 def _(pd):
-    beehive_dataframe = pd.read_csv('dlt-cw2-data/all_data_updated.csv')
+    beehive_dataframe = pd.read_csv('./all_data_updated.csv')
     return (beehive_dataframe,)
 
 
@@ -295,7 +291,6 @@ def _(
         cm = confusion_matrix(all_labels, all_preds)
         sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', xticklabels=['H', 'Q'], yticklabels=['H', 'Q'])
         plt.xlabel('Predicted'); plt.ylabel('Actual'); plt.show()
-
     return evaluate, train_model
 
 
@@ -374,7 +369,6 @@ def _(
                 all_labels.extend(target.cpu().numpy())
 
         return all_labels, all_preds
-
     return (run_experiment,)
 
 
@@ -403,7 +397,6 @@ def _(classification_report, confusion_matrix, plt, sns):
         total_q = cm[0, 0] + cm[0, 1]
         fnr = (fn / total_q) * 100
         print(f"Danger Metric (Missed Queenless Hives): {fnr:.2f}%")
-
     return (generate_summary,)
 
 
