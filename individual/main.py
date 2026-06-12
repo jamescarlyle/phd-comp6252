@@ -5,7 +5,7 @@
 
 import marimo
 
-__generated_with = "0.23.1"
+__generated_with = "0.23.4"
 app = marimo.App(width="medium")
 
 
@@ -319,7 +319,7 @@ def _(nn, torch):
 
             L_out = (chunk_size - 128) // 64 + 1
             self.input_size = 64 * L_out
-        
+
             # New LSTM input_size is 896 (64 channels * 14 length)
             self.lstm = nn.LSTM(
                 input_size=self.input_size, 

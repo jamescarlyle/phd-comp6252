@@ -1,6 +1,6 @@
 import marimo
 
-__generated_with = "0.18.1"
+__generated_with = "0.23.2"
 app = marimo.App(width="medium")
 
 
@@ -18,15 +18,17 @@ def _():
     from sklearn.metrics import confusion_matrix, classification_report
     import seaborn as sns
     import matplotlib.pyplot as plt
+    import marimo as mo
+
     return (
         DataLoader,
         Dataset,
         F,
         GroupShuffleSplit,
-        WeightedRandomSampler,
         classification_report,
         confusion_matrix,
         librosa,
+        mo,
         nn,
         np,
         os,
@@ -38,31 +40,54 @@ def _():
 
 
 @app.cell
-def _(Dataset, F, nn, torch):
+def _(os):
+    RESULTS_FOLDER = './results'
+    # Ensure results folders exist.
+    os.makedirs(RESULTS_FOLDER, exist_ok=True)
+    plots_dir = os.path.join(RESULTS_FOLDER, 'plots')
+    os.makedirs(plots_dir, exist_ok=True)
+    return (plots_dir,)
+
+
+@app.cell
+def _(Dataset, torch):
     class BeeHiveDataset(Dataset):
         def __init__(self, mfcc_dict, metadata_df):
+            """
+            mfcc_dict: {segment_name -> np.ndarray [120, T]}
+            metadata_df: DataFrame with at least ['file name', 'hive temp', 'hive humidity', 'queen presence']
+            """
             self.segment_names = list(mfcc_dict.keys())
             self.mfcc_dict = mfcc_dict
-            self.metadata = metadata_df.set_index('file name')
+            # Precompute index once.
+            self.meta_index = metadata_df.set_index('file name')
 
         def __len__(self):
             return len(self.segment_names)
 
         def __getitem__(self, idx):
             seg_name = self.segment_names[idx]
-            parent_name = seg_name.split('__')[0] + ".raw"
+            parent_name = seg_name.split('__')[0] + '.raw'
 
-            # MFCC Shape: [120, Time]
+            # MFCC Shape: [120, Time].
             mfcc = torch.tensor(self.mfcc_dict[seg_name], dtype=torch.float32)
-            row = self.metadata.loc[parent_name]
+            row = self.meta_index.loc[parent_name]
 
-            env_vars = torch.tensor([row['hive temp'], row['hive humidity']], dtype=torch.float32)
+            env_vars = torch.tensor(
+                [row['hive temp'], row['hive humidity']],
+                dtype=torch.float32
+            )
             # 0 = Queenless, 1 = Queenright
             label = torch.tensor(int(row['queen presence']), dtype=torch.long)
 
             return mfcc, env_vars, label
 
-    class BeeCNN(nn.Module):
+    return (BeeHiveDataset,)
+
+
+@app.cell
+def _(F, nn, torch):
+    class BeeCNN_v1(nn.Module):
         def __init__(self):
             super().__init__()
             # Input: [Batch, 120, Time]
@@ -83,7 +108,8 @@ def _(Dataset, F, nn, torch):
             x = torch.cat((x, env), dim=1)
             x = F.relu(self.fc1(x))
             return self.fc2(x)
-    return BeeCNN, BeeHiveDataset
+
+    return (BeeCNN_v1,)
 
 
 @app.cell
@@ -99,7 +125,7 @@ def _(F, nn, torch):
             self.conv2 = nn.Conv1d(32, 64, kernel_size=5, padding=2)
             self.bn2 = nn.BatchNorm1d(64)
 
-            # Layer 3: High-level acoustic "mood"
+            # Layer 3: High-level acoustic 'mood'
             self.conv3 = nn.Conv1d(64, 128, kernel_size=3, padding=1)
             self.bn3 = nn.BatchNorm1d(128)
 
@@ -107,7 +133,7 @@ def _(F, nn, torch):
             self.pool = nn.AdaptiveAvgPool1d(64)
 
             # Metadata projection: Expand 2 features (Temp/Hum) so they don't get 
-            # "lost" when concatenated with the 8192 audio features.
+            # 'lost' when concatenated with the 8192 audio features.
             self.env_proj = nn.Linear(2, 16)
 
             # Dense layers
@@ -137,258 +163,292 @@ def _(F, nn, torch):
             x = self.dropout(x)
             x = F.relu(self.fc2(x))
             return self.fc3(x)
+
     return (BeeCNN_v2,)
 
 
 @app.cell
 def _(librosa, np, os):
-    def extract_mfccs(folder_path, n_mfcc=40, fmin=50, fmax=2000, n_fft=2048):
-        # Defaults: number of coefficients 40 for more detail, min frequency 40 Hz for low hum, max frequency for 2000 Hz - above is wind, fft 2048 for higher resolution.
+    def extract_mfccs(
+        folder_path,
+        csv_out_dir,
+        n_mfcc=40,
+        fmin=50,
+        fmax=2000,
+        n_fft=2048,
+        hop_length=None
+    ):
+        """
+        Extract MFCC + deltas and cache each [120, T] array as a CSV.
+
+        folder_path: directory of .wav files
+        csv_out_dir: directory where per-file CSVs will be written
+        """
+        # Defaults: number of coefficients 40 for more detail, min frequency 40 Hz for low hum, max frequency for 2000 Hz - above is 
+        # wind, fft 2048 for higher resolution.
+        os.makedirs(csv_out_dir, exist_ok=True)
         mfcc_data = {}
+
         for filename in os.listdir(folder_path):
-            if filename.endswith('.wav'):
-                file_path = os.path.join(folder_path, filename)
-                y, sr = librosa.load(file_path, sr=None)
-                # Keep the 2D shape: [n_mfcc, time_frames]
-                mfccs = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=n_mfcc, fmin=fmin, fmax=fmax, n_fft=n_fft)
-                delta_mfcc = librosa.feature.delta(mfccs)
-                delta2_mfcc = librosa.feature.delta(mfccs, order=2)            
-                mfcc_data[filename] = np.concatenate((mfccs, delta_mfcc, delta2_mfcc), axis=0)
+            if not filename.endswith('.wav'):
+                continue
+
+            file_path = os.path.join(folder_path, filename)
+            y, sr = librosa.load(file_path, sr=None)
+
+            mfccs = librosa.feature.mfcc(
+                y=y,
+                sr=sr,
+                n_mfcc=n_mfcc,
+                fmin=fmin,
+                fmax=fmax,
+                n_fft=n_fft,
+                hop_length=hop_length
+            )
+            delta_mfcc = librosa.feature.delta(mfccs)
+            delta2_mfcc = librosa.feature.delta(mfccs, order=2)
+
+            mfcc_all = np.concatenate((mfccs, delta_mfcc, delta2_mfcc), axis=0).astype(np.float32)
+            mfcc_data[filename] = mfcc_all
+
+            out_name = os.path.splitext(filename)[0] + '.npz'
+            out_path = os.path.join(csv_out_dir, out_name)
+            np.savez_compressed(out_path, mfcc=mfcc_all, sr=sr)
+
         return mfcc_data
+
+
     return (extract_mfccs,)
 
 
 @app.cell
 def _(extract_mfccs):
-    mfcc_dict = extract_mfccs('./sound_files')
-    mfcc_dict
+    mfcc_dict = extract_mfccs(folder_path='./sound_files', csv_out_dir='./mfcc')
     return (mfcc_dict,)
 
 
 @app.cell
 def _(pd):
     beehive_dataframe = pd.read_csv('./all_data_updated.csv')
+    beehive_dataframe
     return (beehive_dataframe,)
 
 
+@app.function
+def train_epoch(model, loader, criterion, optimizer, device):
+        model.train()
+        running_train_loss = 0.0
+        for mfccs, envs, target in loader:
+            mfccs = mfccs.to(device)
+            envs = envs.to(device)
+            target = target.to(device)
+
+            optimizer.zero_grad()
+            output = model(mfccs, envs)
+            loss = criterion(output, target)
+            loss.backward()
+            optimizer.step()
+
+            running_train_loss += loss.item() * mfccs.size(0)
+
+        return running_train_loss / len(loader.dataset)
+
+
 @app.cell
-def _(beehive_dataframe):
-    beehive_dataframe
-    return
-
-
-@app.cell(disabled=True)
-def _(
-    BeeHiveDataset,
-    DataLoader,
-    WeightedRandomSampler,
-    beehive_dataframe,
-    mfcc_dict,
-):
-    beehive_dataset = BeeHiveDataset(mfcc_dict, beehive_dataframe)
-
-    # Calculate weights for each wav segment based on the parent's status.
-    weights = []
-    for name in beehive_dataset.segment_names:
-        parent = name.split('__')[0] + ".raw"
-        status = beehive_dataframe.loc[beehive_dataframe['file name'] == parent, 'queen presence'].values[0]
-        weights.append(10.0 if status == 1 else 1.0) # Give queenless 10x more weight
-
-    sampler = WeightedRandomSampler(weights, num_samples=len(weights), replacement=True)
-
-    train_loader = DataLoader(beehive_dataset, batch_size=32, sampler=sampler)
-    return (train_loader,)
-
-
-@app.cell(disabled=True)
-def _(train_loader):
-    # 1. Fetch one batch
-    mfccs, envs, labels = next(iter(train_loader))
-
-    # PyTorch CNNs expect a "channel" dimension for images. 
-    # If your MFCCs are [Batch, 13_coeffs, Time], we need to add a channel: [Batch, 1, 13, Time]
-    if mfccs.dim() == 3:
-        mfccs = mfccs.unsqueeze(1) 
-
-    print(f"MFCC Tensor Shape: {mfccs.shape}") # Expect: [Batch, 1, 13, TimeFrames]
-    print(f"Env Tensor Shape:  {envs.shape}")  # Expect: [Batch, 2] (Temp, Humidity)
-    print(f"Labels in Batch:   {labels}")      # Check that you see a mix of 0s and 1s!
-    return
-
-
-@app.cell(disabled=True)
-def _(
-    BeeCNN,
-    BeeHiveDataset,
-    DataLoader,
-    GroupShuffleSplit,
-    WeightedRandomSampler,
-    confusion_matrix,
-    nn,
-    np,
-    plt,
-    sns,
-    torch,
-):
-    def train_model(mfcc_dict, metadata_df):
-        # 1. Group-based Split (Split by .raw filename)
-        splitter = GroupShuffleSplit(test_size=0.2, n_splits=1, random_state=42)
-        train_idx, test_idx = next(splitter.split(metadata_df, groups=metadata_df['file name']))
-
-        train_meta = metadata_df.iloc[train_idx]
-        test_meta = metadata_df.iloc[test_idx]
-
-        # 2. Create Datasets
-        # Filter dictionary to only include relevant segments for each split
-        train_dict = {k: v for k, v in mfcc_dict.items() if (k.split('__')[0]+".raw") in train_meta['file name'].values}
-        test_dict = {k: v for k, v in mfcc_dict.items() if (k.split('__')[0]+".raw") in test_meta['file name'].values}
-
-        train_ds = BeeHiveDataset(train_dict, train_meta)
-        test_ds = BeeHiveDataset(test_dict, test_meta)
-
-        # 3. Handle Imbalance with Weighted Sampler
-        labels = [int(train_meta.set_index('file name').loc[name.split('__')[0]+".raw"]['queen presence']) 
-                  for name in train_ds.segment_names]
-        class_sample_count = np.array([len(labels) - sum(labels), sum(labels)])
-        weight = 1. / class_sample_count
-        samples_weight = torch.from_numpy(np.array([weight[t] for t in labels])).double()
-        sampler = WeightedRandomSampler(samples_weight, len(samples_weight))
-
-        train_loader = DataLoader(train_ds, batch_size=32, sampler=sampler)
-        test_loader = DataLoader(test_ds, batch_size=32, shuffle=False)
-
-        # 4. Training Loop
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        model = BeeCNN().to(device)
-        optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
-        criterion = nn.CrossEntropyLoss()
-
-        for epoch in range(10):
-            model.train()
-            for mfccs, envs, labels in train_loader:
-                mfccs, envs, labels = mfccs.to(device), envs.to(device), labels.to(device)
-                optimizer.zero_grad()
-                outputs = model(mfccs, envs)
-                loss = criterion(outputs, labels)
-                loss.backward()
-                optimizer.step()
-            print(f"Epoch {epoch+1} complete.")
-
-        return model, test_loader, device
-
-    # 5. Run Evaluation and Confusion Matrix
-    def evaluate(model, test_loader, device):
+def _(torch):
+    def validate(model, loader, criterion, device):
         model.eval()
-        all_preds, all_labels = [], []
+        running_val_loss = 0.0
         with torch.no_grad():
-            for mfccs, envs, labels in test_loader:
-                mfccs, envs, labels = mfccs.to(device), envs.to(device), labels.to(device)
-                outputs = model(mfccs, envs)
-                _, preds = torch.max(outputs, 1)
-                all_preds.extend(preds.cpu().numpy())
-                all_labels.extend(labels.cpu().numpy())
+            for mfccs, envs, target in loader:
+                mfccs = mfccs.to(device)
+                envs = envs.to(device)
+                target = target.to(device)
 
-        cm = confusion_matrix(all_labels, all_preds)
-        sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', xticklabels=['H', 'Q'], yticklabels=['H', 'Q'])
-        plt.xlabel('Predicted'); plt.ylabel('Actual'); plt.show()
-    return evaluate, train_model
-
-
-@app.cell
-def _(beehive_dataframe, evaluate, mfcc_dict, train_model):
-    # Execution
-    model, test_loader, device = train_model(mfcc_dict, beehive_dataframe)
-    evaluate(model, test_loader, device)
-    return
-
-
-@app.cell
-def _(
-    BeeCNN_v2,
-    BeeHiveDataset,
-    DataLoader,
-    GroupShuffleSplit,
-    WeightedRandomSampler,
-    nn,
-    np,
-    torch,
-):
-    def run_experiment(mfcc_dict, df_env):
-        # Split by parent file to avoid data leakage
-        splitter = GroupShuffleSplit(test_size=0.2, n_splits=1, random_state=42)
-        train_idx, test_idx = next(splitter.split(df_env, groups=df_env['file name']))
-
-        train_meta = df_env.iloc[train_idx]
-        test_meta = df_env.iloc[test_idx]
-
-        # Filter dict for segments belonging to split
-        train_dict = {k: v for k, v in mfcc_dict.items() if (k.split('__')[0]+".raw") in train_meta['file name'].values}
-        test_dict = {k: v for k, v in mfcc_dict.items() if (k.split('__')[0]+".raw") in test_meta['file name'].values}
-
-        train_ds = BeeHiveDataset(train_dict, train_meta)
-        test_ds = BeeHiveDataset(test_dict, test_meta)
-
-        # Balancing: Calculate weights based on 'queen presence'
-        labels = [int(train_meta.set_index('file name').loc[name.split('__')[0]+".raw"]['queen presence']) for name in train_ds.segment_names]
-        class_counts = np.bincount(labels) # [Count_0, Count_1]
-        class_weights = 1. / class_counts
-        sample_weights = torch.tensor([class_weights[l] for l in labels], dtype=torch.double)
-        sampler = WeightedRandomSampler(sample_weights, len(sample_weights))
-
-        train_loader = DataLoader(train_ds, batch_size=32, sampler=sampler)
-        test_loader = DataLoader(test_ds, batch_size=32, shuffle=False)
-
-        # Initialize Model
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        model = BeeCNN_v2().to(device)
-        optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
-        criterion = nn.CrossEntropyLoss()
-
-        # Training
-        for epoch in range(15):
-            model.train()
-            total_loss = 0
-            for mfccs, envs, target in train_loader:
-                mfccs, envs, target = mfccs.to(device), envs.to(device), target.to(device)
-                optimizer.zero_grad()
                 output = model(mfccs, envs)
                 loss = criterion(output, target)
-                loss.backward()
-                optimizer.step()
-                total_loss += loss.item()
-            print(f"Epoch {epoch+1} | Loss: {total_loss/len(train_loader):.4f}")
+                running_val_loss += loss.item() * mfccs.size(0)
 
-        # Final Evaluation
+        return running_val_loss / len(loader.dataset)
+
+
+    return (validate,)
+
+
+@app.cell
+def _(torch):
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    return (device,)
+
+
+@app.cell
+def _(BeeHiveDataset, DataLoader, GroupShuffleSplit, mfcc_dict, np, torch):
+    def prepare_data(dataframe, batch_size):
+        # First: split train+val vs test by parent file
+        groups = dataframe['file name']
+        splitter_outer = GroupShuffleSplit(
+            test_size=0.2, n_splits=1, random_state=42
+        )
+        trainval_idx, test_idx = next(splitter_outer.split(dataframe, groups=groups))
+
+        trainval_meta = dataframe.iloc[trainval_idx].reset_index(drop=True)
+        test_meta = dataframe.iloc[test_idx].reset_index(drop=True)
+
+        # Second: split train vs val within train+val
+        groups_trainval = trainval_meta['file name']
+        splitter_inner = GroupShuffleSplit(
+            # A test split of 25% of 80% is 20% overall
+            test_size=0.25,  
+            n_splits=1,
+            random_state=123
+        )
+        train_idx, val_idx = next(
+            splitter_inner.split(trainval_meta, groups=groups_trainval)
+        )
+
+        train_meta = trainval_meta.iloc[train_idx].reset_index(drop=True)
+        val_meta = trainval_meta.iloc[val_idx].reset_index(drop=True)
+
+        # Helper to filter mfcc_dict by split
+        def filter_mfcc_by_meta(mfcc_dict, meta_df):
+            valid_files = set(meta_df['file name'].values)
+            return {
+                k: v for k, v in mfcc_dict.items()
+                if (k.split('__')[0] + '.raw') in valid_files
+            }
+
+        train_dict = filter_mfcc_by_meta(mfcc_dict, train_meta)
+        val_dict = filter_mfcc_by_meta(mfcc_dict, val_meta)
+        test_dict = filter_mfcc_by_meta(mfcc_dict, test_meta)
+
+        train_ds = BeeHiveDataset(train_dict, train_meta)
+        val_ds = BeeHiveDataset(val_dict, val_meta)
+        test_ds = BeeHiveDataset(test_dict, test_meta)
+
+        # Class weights based on training set (precompute index once)
+        train_meta_index = train_meta.set_index('file name')
+        labels = []
+        for name in train_ds.segment_names:
+            parent_name = name.split('__')[0] + '.raw'
+            labels.append(
+                int(train_meta_index.loc[parent_name]['queen presence'])
+            )
+        labels = np.array(labels, dtype=np.int64)
+
+        class_counts = np.bincount(labels)  # [Count_0, Count_1]
+        # Guard in case a class is missing in this split.
+        if len(class_counts) < 2:
+            # Fallback: no weighting if one class absent.
+            class_weights = np.ones(2, dtype=np.float32)
+        else:
+            class_weights = 1.0 / class_counts
+
+        # Use weighted loss and regular shuffle (simpler than sampler).
+        class_weights_t = torch.tensor(
+            class_weights, dtype=torch.float32
+        )
+
+        train_loader = DataLoader(
+            train_ds, batch_size=batch_size, shuffle=True
+        )
+        validation_loader = DataLoader(
+            val_ds, batch_size=batch_size, shuffle=False
+        )
+        test_loader = DataLoader(
+            test_ds, batch_size=batch_size, shuffle=False
+        )
+
+        return class_weights_t, train_loader, validation_loader, test_loader
+
+    return (prepare_data,)
+
+
+@app.cell
+def _(device, nn, plots_dir, prepare_data, save_loss_curves, torch, validate):
+    def run_experiment(
+        mfcc_dict,
+        dataframe,
+        num_epochs,
+        batch_size,
+        model,
+        model_tag
+    ):
+        """
+        Train BeeCNN_v2 with train/val/test split by parent file,
+        save loss curves, and return test labels / predictions.
+        """
+
+        class_weights_t, train_loader, validation_loader, test_loader = prepare_data(dataframe, batch_size)
+        optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
+        criterion = nn.CrossEntropyLoss(weight=class_weights_t.to(device))
+
+        train_losses = []
+        val_losses = []
+
+        for epoch in range(num_epochs):
+            epoch_train_loss = train_epoch(model, train_loader, criterion, optimizer, device)
+            train_losses.append(epoch_train_loss)
+
+            # ---- Validation ----
+            epoch_val_loss = validate(model, validation_loader, criterion, device)
+            val_losses.append(epoch_val_loss)
+
+            print(
+                f'Epoch {epoch+1} | '
+                f'Train Loss: {epoch_train_loss:.4f} | '
+                f'Validation Loss: {epoch_val_loss:.4f}'
+            )
+
+        # Save loss curves
+        save_loss_curves(
+            train_losses,
+            val_losses,
+            out_dir=plots_dir,
+            model_tag=model_tag
+        )
+
+        # ---- Final Test Evaluation ----
         model.eval()
         all_preds, all_labels = [], []
         with torch.no_grad():
             for mfccs, envs, target in test_loader:
-                mfccs, envs, target = mfccs.to(device), envs.to(device), target.to(device)
+                mfccs = mfccs.to(device)
+                envs = envs.to(device)
+                target = target.to(device)
+
                 output = model(mfccs, envs)
-                all_preds.extend(torch.max(output, 1)[1].cpu().numpy())
+                preds = torch.max(output, 1)[1]
+                all_preds.extend(preds.cpu().numpy())
                 all_labels.extend(target.cpu().numpy())
 
-        return all_labels, all_preds
+        return all_labels, all_preds, {
+            'train_losses': train_losses,
+            'val_losses': val_losses
+        }
+
     return (run_experiment,)
 
 
 @app.cell
-def _(classification_report, confusion_matrix, plt, sns):
-    def generate_summary(y_true, y_pred):
+def _(classification_report, confusion_matrix, os, plt, sns):
+    def generate_summary(y_true, y_pred, out_dir, model_tag):
         # Confusion Matrix
         cm = confusion_matrix(y_true, y_pred)
         plt.figure(figsize=(8, 6))
         sns.heatmap(cm, annot=True, fmt='d', cmap='Greens',
                     xticklabels=['Queenless (0)', 'Healthy (1)'],
                     yticklabels=['Queenless (0)', 'Healthy (1)'])
-        plt.title('Bee Hive Status Confusion Matrix')
+        plt.title(f'Bee Hive Status Confusion Matrix - {model_tag}')
         plt.ylabel('Actual')
         plt.xlabel('Predicted')
-        plt.show()
-
+        png_path = os.path.join(out_dir, f'confusion_matrix_{model_tag}.png')
+        plt.tight_layout()
+        plt.savefig(png_path)
+        plt.close()
+    
         # Stats Summary
         report = classification_report(y_true, y_pred, target_names=['Queenless', 'Healthy'])
-        print("\n--- FINAL MODEL STATS ---")
+        print('\n--- FINAL MODEL STATS ---')
         print(report)
 
         # Calculate False Negative Rate (Critical for Bee Safety)
@@ -396,26 +456,90 @@ def _(classification_report, confusion_matrix, plt, sns):
         fn = cm[0, 1] 
         total_q = cm[0, 0] + cm[0, 1]
         fnr = (fn / total_q) * 100
-        print(f"Danger Metric (Missed Queenless Hives): {fnr:.2f}%")
+        print(f'Danger Metric (Missed Queenless Hives): {fnr:.2f}%')
+
     return (generate_summary,)
 
 
 @app.cell
-def _(beehive_dataframe, mfcc_dict, run_experiment):
-    y_true, y_pred = run_experiment(mfcc_dict, beehive_dataframe)
-    return y_pred, y_true
+def _(np, os, plt):
+    def save_loss_curves(train_losses, val_losses, out_dir, model_tag):
+        """
+        Save train/validation loss vs epoch curves.
+
+        model_tag: string describing key CNN structure, e.g.
+                   'BeeCNNv2_120-32-64-128_AP64'
+        """
+        os.makedirs(out_dir, exist_ok=True)
+
+        epochs = np.arange(1, len(train_losses) + 1)
+
+        plt.figure(figsize=(6, 4))
+        plt.plot(epochs, train_losses, label='Train loss')
+        plt.plot(epochs, val_losses, label='Validation loss')
+        plt.xlabel('Epoch')
+        plt.ylabel('Loss')
+        plt.title(f'Train/Val Loss - {model_tag}')
+        plt.legend()
+        plt.grid(True)
+        png_path = os.path.join(out_dir, f'loss_curves_{model_tag}.png')
+        plt.tight_layout()
+        plt.savefig(png_path)
+        plt.close()
+
+    return (save_loss_curves,)
 
 
 @app.cell
-def _(generate_summary, y_pred, y_true):
-    generate_summary(y_true, y_pred)
+def _(
+    BeeCNN_v1,
+    beehive_dataframe,
+    device,
+    generate_summary,
+    mfcc_dict,
+    plots_dir,
+    run_experiment,
+):
+    _y_true, _y_pred, _history = run_experiment(
+        mfcc_dict,
+        beehive_dataframe,
+        15,
+        32,
+        BeeCNN_v1().to(device),
+        'BeeCNNv1_120-32-64-128_AP64'
+    )
+
+    generate_summary(_y_true, _y_pred, plots_dir, 'BeeCNNv1_120-32-64-128_AP64')
+    return
+
+
+@app.cell
+def _(
+    BeeCNN_v2,
+    beehive_dataframe,
+    device,
+    generate_summary,
+    mfcc_dict,
+    plots_dir,
+    run_experiment,
+):
+    _y_true, _y_pred, _history = run_experiment(
+        mfcc_dict,
+        beehive_dataframe,
+        15,
+        32,
+        BeeCNN_v2().to(device),
+        'BeeCNNv2_120-32-64-128_AP64'
+    )
+
+    generate_summary(_y_true, _y_pred, plots_dir, 'BeeCNNv2_120-32-64-128_AP64')
     return
 
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(r"""
-    --- FINAL MODEL STATS ---
+    mo.md("""
+    --- FINAL MODEL STATS with simple CNN ---
                   precision    recall  f1-score   support
 
        Queenless       0.30      0.65      0.41       190

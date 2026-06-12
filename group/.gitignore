@@ -1,3 +1,5 @@
 .python-version
 uv.lock
 sound_files
+mfcc/
+results/

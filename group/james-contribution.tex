@@ -1,0 +1,48 @@
+
+
+\subsection{MFCC Classification}
+Two one-dimensional convolutional neural network architectures, BeeCNNv1 and BeeCNNv2, were evaluated on the task of detecting queenlessness from MFCC
+representations of hive audio supplemented with environmental metadata. Both models were trained for fifteen epochs using identical training, validation,
+and test splits, enabling a direct comparison of architectural choices and their impact on detection performance. The analysis below focuses on the
+evolution of training and validation loss, the resulting confusion matrices, and the implications of the observed error patterns for practical deployment
+in apiary management. 
+
+\subsubsection{Training and Validation}
+For BeeCNNv1, the training loss exhibited a smooth, monotonic decline from an initial value above 0.7 to roughly 0.18 by epoch 15. The validation loss followed a broadly similar downward trend, starting near 0.6 and stabilising in the range 0.35--0.45, albeit with substantial oscillations across individual epochs. In particular, an early spike around epoch 5, where validation loss temporarily exceeded 1.0, indicates that the model was somewhat sensitive to the exact composition of validation batches and to the stochasticity of the optimisation process. Nevertheless, the overall pattern suggests that BeeCNNv1 was able to learn a reasonably robust decision boundary without gross overfitting: the gap between training and validation loss widens moderately but does not explode.
+
+BeeCNNv2 introduced additional convolutional depth, batch normalisation, a learned projection for environmental features, and a deeper fully connected head, showed qualitatively similar behaviour with some important differences. Its training loss decreased more rapidly, falling from above 0.5 to approximately 0.13 by the final epoch. This indicates that the higher-capacity architecture was better able to fit the training data and capture more complex acoustic patterns. However, the validation loss curve was noticeably more erratic. While the initial values around 0.45-0.5 were comparable to BeeCNNv1, several epochs featured pronounced spikes, including one exceeding 0.55 near epoch 9. Between these spikes the validation loss returned to the 0.3-0.4 band, suggesting intermittent overfitting or instability rather than a systematically worse generalisation regime.
+
+Validation variance is likely attributable to a combination of limited dataset size, class imbalance, and heterogeneity between hives. BeeCNNv2 appeared more prone to overfitting, as expected from its larger parameter count, but its superior fit to the training data translates into a different trade-off in classification behaviour, particularly for the minority queenless class.
+
+The confusion matrix for BeeCNNv1 reveals that the model correctly identifies 1146 healthy segments as healthy, while misclassifying 79 healthy segments as queenless. For the queenless class, 122 segments are correctly assigned to the queenless label, whereas 68 queenless segments are incorrectly predicted as healthy. These numbers indicate that BeeCNNv1 achieves high overall accuracy, dominated by correct predictions on the healthy class, which is more prevalent in the dataset. Precision for the queenless class is reasonably strong because false positives (healthy predicted as queenless) remain relatively modest. However, recall for the queenless class is limited, as a nontrivial fraction of truly queenless segments are missed.
+
+From an application perspective, this behaviour corresponds to a conservative detector that hesitates to raise a queenless alarm. The model tends to prefer the healthy hypothesis unless the acoustic evidence for queenlessness is particularly strong. While this reduces the number of unnecessary interventions on healthy hives, it increases the risk that genuinely queenless colonies may go undetected for longer, potentially delaying remedial actions such as requeening. In many beekeeping scenarios the cost of missing a
+queenless hive may be higher than the cost of a false alert, so the operating point implied by BeeCNNv1 may not be ideal despite its respectable accuracy.
+
+In contrast, the confusion matrix for BeeCNNv2 shows a markedly different error profile. The model correctly classifies 1034 healthy segments as healthy but mislabels 191 healthy segments as queenless. For queenless
+segments, BeeCNNv2 correctly identifies 179 as queenless and misclassifies only 11 as healthy. This configuration implies substantially higher recall for the queenless class: the vast majority of queenless segments are now detected. The trade-off is a notable increase in false positives, with more healthy
+segments erroneously flagged as queenless compared to BeeCNNv1.
+
+This shift can be interpreted as the model operating at a more sensitive decision threshold. The richer feature extractor and deeper classifier in BeeCNNv2 allow it to capture subtle patterns associated with queenlessness,
+so it is more willing to assign the queenless label in ambiguous cases. From a management standpoint, this behaviour may be preferable. Although beekeepers would have to inspect more hives that ultimately prove healthy, the risk of missing genuinely queenless colonies is greatly reduced. In beekeeping, such a high-recall mode is preferred, as follow-up inspections are relatively cheap compared to the cost of hive loss.
+
+
+The achieved results demonstrate that acoustic monitoring of bee hives with
+MFCC-based CNNs is a viable approach for detecting queen absence, but they
+also expose several limitations. Firstly, the fluctuating validation loss curves
+indicate that the models are sensitive to sample selection and may not yet be
+fully regularised. Techniques such as stronger weight decay, more aggressive
+dropout, or domain-specific data augmentation (for example, time and
+frequency masking) could reduce variance and improve robustness. Secondly, the
+difference in confusion matrices between BeeCNNv1 and BeeCNNv2 suggests
+that the operating point can be tuned not only via architecture but also by
+adjusting the class weights in the loss function or the decision threshold
+applied to the softmax outputs.
+
+Finally, the segment-level nature of the evaluation should be borne in mind.
+Apiary decisions are typically made at the hive level rather than the segment
+level. Aggregating predictions over multiple segments from the same hive, for
+instance by majority voting or by averaging posterior probabilities, could
+yield more stable hive-level indicators of queen status. Future work could focus on refining both the temporal modelling of acoustic patterns
+and the aggregation of segment-level predictions into actionable hive-level
+diagnostics, building upon these imperfect results.
